@@ -1,0 +1,17 @@
+# local secrets and runtime state
+reel-inbox/.env
+reel-inbox/data/
+*.db
+*.db-wal
+*.db-shm
+cookies.txt
+# build products
+reel-inbox/bin/
+reel-inbox/mcp-server/node_modules/
+reel-inbox/mcp-server/dist/
+reel-inbox/worker/.venv/
+__pycache__/
+*.pyc
+# go.sum is refused by the commit-condom secret gate: module hashes match
+# the generic-api-key heuristic (HIGH, not overridable). go.mod pins versions.
+reel-inbox/go.sum
