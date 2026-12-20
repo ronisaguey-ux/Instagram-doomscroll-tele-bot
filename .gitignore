@@ -15,3 +15,7 @@ __pycache__/
 # go.sum is refused by the commit-condom secret gate: module hashes match
 # the generic-api-key heuristic (HIGH, not overridable). go.mod pins versions.
 reel-inbox/go.sum
+
+# the npm lockfile exceeds the commit-condom line cap (1263 lines);
+# package.json pins the ranges and `npm install` regenerates it.
+reel-inbox/mcp-server/package-lock.json
