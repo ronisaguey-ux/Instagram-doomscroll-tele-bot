@@ -1,5 +1,7 @@
 # Instagram doomscroll Telegram bot
 
+Have you ever saved something interesting you wanted to send to your agent later but was too lazy to, this fixed that, send any insta/yt/tt link to this bot and ur agent gets a clean transcription to use it
+
 A private Telegram bot that turns forwarded Instagram links into a local,
 searchable text inbox for AI agents.
 
