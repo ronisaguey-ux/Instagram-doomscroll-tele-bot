@@ -1,0 +1,1 @@
+"""Media extraction worker for the reel inbox daemon."""
