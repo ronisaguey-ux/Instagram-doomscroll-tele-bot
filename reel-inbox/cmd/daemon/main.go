@@ -52,7 +52,7 @@ func loadConfig() (*config, error) {
 		dbPath:  env("REEL_INBOX_DB", filepath.Join("data", "inbox.db")),
 		dataDir: env("REEL_INBOX_DATA", "data"),
 		worker:  env("WORKER_PYTHON", "python3"),
-		wakeBin: env("WAKE_BIN", filepath.Join(os.Getenv("HOME"), ".local/lib/ocbridge/oc_send.js")),
+		wakeBin: env("WAKE_BIN", filepath.Join(os.Getenv("HOME"), ".local/bin/oc_send")),
 		wakeSess: env("WAKE_SESSION_FILE",
 			filepath.Join(os.Getenv("HOME"), ".local/state/opencode/openbot_session")),
 		wakeMode: env("WAKE_MODE", "--async"),
@@ -320,7 +320,11 @@ func (b *bot) handleSend(ctx context.Context, chatID int64, extra string) {
 		return
 	}
 	payload := buildWakePayload(items, extra)
-	if err := b.wake(ctx, payload); err != nil {
+	note := extra
+	if note == "" {
+		note = fmt.Sprintf("%d reel(s) sent", len(items))
+	}
+	if err := b.wake(ctx, payload, note); err != nil {
 		b.reply(ctx, chatID, "⚠️ wake failed: "+err.Error())
 		return
 	}
@@ -366,12 +370,51 @@ func buildWakePayload(items []db.Item, extra string) string {
 	return sb.String()
 }
 
-func (b *bot) wake(ctx context.Context, text string) error {
+// lockInbox queues the owner's message in the agent session's inbox before the
+// wake goes out. A wake alone does not lock the tele gate; an inbox message does,
+// and the gate stays shut until the agent reads it and acks the owner.
+func lockInbox(sessionID, note string) {
+	if sessionID == "" {
+		return
+	}
+	dir := filepath.Join(os.Getenv("HOME"), ".local/state/opencode/sessions", sessionID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		log.Printf("inbox dir: %v", err)
+		return
+	}
+	text := "doomscroll: " + note
+	if r := []rune(text); len(r) > 280 {
+		text = string(r[:280]) + "…"
+	}
+	row, err := json.Marshal(map[string]any{
+		"ts":      time.Now().Unix(),
+		"chat_id": 0,
+		"from":    "doomscroll",
+		"text":    text,
+	})
+	if err != nil {
+		log.Printf("inbox marshal: %v", err)
+		return
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "inbox.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		log.Printf("inbox open: %v", err)
+		return
+	}
+	defer f.Close()
+	if _, err := f.Write(append(row, '\n')); err != nil {
+		log.Printf("inbox write: %v", err)
+	}
+}
+
+func (b *bot) wake(ctx context.Context, text, note string) error {
 	sess, err := os.ReadFile(b.cfg.wakeSess)
 	if err != nil {
 		return fmt.Errorf("read session file: %w", err)
 	}
-	args := []string{text, "--session", strings.TrimSpace(string(sess))}
+	sid := strings.TrimSpace(string(sess))
+	lockInbox(sid, note)
+	args := []string{text, "--session", sid}
 	if b.cfg.wakeMode != "" {
 		args = append(args, b.cfg.wakeMode)
 	}
