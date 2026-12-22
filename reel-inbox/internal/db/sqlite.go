@@ -4,6 +4,7 @@ package db
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -44,6 +45,7 @@ CREATE TABLE IF NOT EXISTS inbox_items (
     read_at DATETIME
 );
 CREATE INDEX IF NOT EXISTS idx_inbox_status ON inbox_items(status);
+CREATE INDEX IF NOT EXISTS idx_inbox_source_url ON inbox_items(source_url);
 `
 
 // Open opens the inbox database in WAL mode and applies the schema.
@@ -77,16 +79,31 @@ func Open(path string) (*sql.DB, error) {
 	return conn, nil
 }
 
-// Insert stores one extracted item. A repeated Telegram message id is
-// ignored rather than duplicated.
+// Insert stores one extracted item. The same source URL never piles up, and
+// a repeated Telegram message id is ignored rather than duplicated. A failed
+// attempt is not a duplicate: re-sending the link retries it.
 func Insert(conn *sql.DB, item Item) (bool, error) {
+	status := item.Status
+	if status == "" {
+		status = "unread"
+	}
+	var dup int64
+	err := conn.QueryRow(
+		`SELECT id FROM inbox_items WHERE source_url = ? AND status != 'failed' LIMIT 1`,
+		item.SourceURL).Scan(&dup)
+	switch {
+	case err == nil:
+		return false, nil
+	case !errors.Is(err, sql.ErrNoRows):
+		return false, err
+	}
 	res, err := conn.Exec(`
 		INSERT INTO inbox_items
 			(telegram_message_id, source_url, media_type, author, caption,
 			 transcript, ocr_text, raw_metadata_json, status)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'unread')`,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		item.TelegramMessageID, item.SourceURL, item.MediaType, item.Author,
-		item.Caption, item.Transcript, item.OCRText, item.RawMetadataJSON)
+		item.Caption, item.Transcript, item.OCRText, item.RawMetadataJSON, status)
 	if err != nil {
 		return false, err
 	}
