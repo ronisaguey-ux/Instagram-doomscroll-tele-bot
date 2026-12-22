@@ -33,6 +33,9 @@ type config struct {
 	wakeBin   string
 	wakeSess  string
 	wakeMode  string
+	// autoNotify is false by default: ingesting a link must never wake the
+	// agent. Only /send does, unless an operator explicitly opts in.
+	autoNotify bool
 }
 
 func env(key, fallback string) string {
@@ -42,10 +45,26 @@ func env(key, fallback string) string {
 	return fallback
 }
 
+func boolEnv(key string, fallback bool) (bool, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback, nil
+	}
+	v, err := strconv.ParseBool(raw)
+	if err != nil {
+		return fallback, fmt.Errorf("%s: %w", key, err)
+	}
+	return v, nil
+}
+
 func loadConfig() (*config, error) {
 	token := strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN"))
 	if token == "" {
 		return nil, errors.New("TELEGRAM_BOT_TOKEN is not set")
+	}
+	autoNotify, err := boolEnv("AUTO_NOTIFY", false)
+	if err != nil {
+		return nil, err
 	}
 	cfg := &config{
 		token:   token,
@@ -56,6 +75,8 @@ func loadConfig() (*config, error) {
 		wakeSess: env("WAKE_SESSION_FILE",
 			filepath.Join(os.Getenv("HOME"), ".local/state/opencode/openbot_session")),
 		wakeMode: env("WAKE_MODE", "--async"),
+
+		autoNotify: autoNotify,
 	}
 	if raw := strings.TrimSpace(os.Getenv("ALLOWED_TELEGRAM_USER_ID")); raw != "" {
 		id, err := strconv.ParseInt(raw, 10, 64)
@@ -249,6 +270,13 @@ func (b *bot) processLink(ctx context.Context, msg *message, link string) {
 	cmd.Stdout = io.Discard
 	if err := cmd.Run(); err != nil {
 		detail := strings.TrimSpace(stderr.String())
+		if detail == "" {
+			detail = err.Error()
+		}
+		// The failure is recorded in the inbox (status 'failed') before the
+		// owner is told, so a yt-dlp blow-up is visible and never crashes the
+		// poller.
+		b.recordFailure(msg, link, detail)
 		lower := strings.ToLower(detail)
 		switch {
 		case strings.Contains(lower, "login") || strings.Contains(lower, "checkpoint") ||
@@ -304,7 +332,49 @@ func (b *bot) processLink(ctx context.Context, msg *message, link string) {
 		b.reply(ctx, msg.Chat.ID, "✅ Already in the MCP inbox.")
 		return
 	}
+	// Ingest stays silent by default: AUTO_NOTIFY=false means a restart can
+	// never re-enable notifications, and only /send wakes the agent.
+	if b.cfg.autoNotify {
+		if err := b.wake(ctx, "Reel inbox: 1 new item ingested: "+extracted.URL,
+			"auto-notify: 1 reel ingested"); err != nil {
+			log.Printf("auto-notify: %v", err)
+		}
+	}
 	b.reply(ctx, msg.Chat.ID, "✅ Saved to MCP inbox")
+}
+
+// recordFailure writes a failed extraction into the inbox instead of losing
+// it: the row keeps the URL and the yt-dlp error, with status 'failed' so
+// /send never forwards it.
+func (b *bot) recordFailure(msg *message, link, detail string) {
+	if len(detail) > 2000 {
+		detail = detail[:2000]
+	}
+	meta, err := json.Marshal(map[string]any{
+		"error": detail,
+		"url":   link,
+		"ts":    time.Now().Unix(),
+	})
+	if err != nil {
+		log.Printf("failure marshal %s: %v", link, err)
+		return
+	}
+	stored, err := db.Insert(b.conn, db.Item{
+		TelegramMessageID: msg.MessageID,
+		SourceURL:         link,
+		MediaType:         "unknown",
+		RawMetadataJSON:   string(meta),
+		Status:            "failed",
+	})
+	if err != nil {
+		log.Printf("failure row %s: %v", link, err)
+		return
+	}
+	if !stored {
+		log.Printf("failure row %s already exists", link)
+		return
+	}
+	log.Printf("extraction failed for %s: %s", link, clip(detail, 200))
 }
 
 // handleSend is the owner's gate: the inbox wakes the agent only when this
